@@ -96,6 +96,7 @@ _DEFAULT_AGENT_BY_PROVIDER = {
     "anthropic": "claude-code",
     "bedrock": "claude-code",
     "openai-compatible": "codex",
+    "claude_cli": "claude-code",
 }
 
 

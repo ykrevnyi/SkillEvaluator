@@ -32,6 +32,7 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from skillevaluator.constants import LLM_VERIFY_TEMPERATURE
+from skillevaluator.inference.claude_cli import CLAUDE_CLI_PROVIDER, run_claude_cli
 from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 from skillevaluator.inference.json_span import (
     MAX_JSON_NESTING,
@@ -529,6 +530,14 @@ def _split_chat_history(messages: Sequence[Mapping[str, str]]) -> tuple[str | No
     return ("\n\n".join(system_parts) if system_parts else None), turns
 
 
+def _claude_cli_prompt(turns: list[dict[str, str]]) -> str:
+    """Return the CLI prompt for a history; earlier turns are quoted as a transcript."""
+    if len(turns) == 1:
+        return turns[0]["content"]
+    transcript = "\n\n".join(f"{turn['role'].capitalize()}: {turn['content']}" for turn in turns[:-1])
+    return f"Conversation so far:\n\n{transcript}\n\nReply to this last message:\n\n{turns[-1]['content']}"
+
+
 def _chat_messages(system_prompt: str | None, turns: list[dict[str, str]]) -> list[dict[str, str]]:
     """Return an OpenAI-style message list: the optional system message, then the turns."""
     system = [{"role": "system", "content": system_prompt}] if system_prompt is not None else []
@@ -817,7 +826,7 @@ class LLMClient:
         """Build and validate a client before publishing it to other threads."""
         config = self._resolved_config()
 
-        if config.provider == "bedrock":
+        if config.provider in {"bedrock", CLAUDE_CLI_PROVIDER}:
             return config
 
         if not config.api_key:
@@ -942,6 +951,18 @@ class LLMClient:
         def _invoke_provider() -> str:
             nonlocal answered_by
             use_schema = response_schema is not None and target_key not in _SCHEMA_UNSUPPORTED_TARGETS
+            if config.provider == CLAUDE_CLI_PROVIDER:
+                return _checked_content(
+                    run_claude_cli(
+                        _claude_cli_prompt(turns),
+                        model=config.model,
+                        token=config.api_key or "",
+                        system_prompt=system_prompt,
+                        response_schema=response_schema if use_schema else None,
+                        timeout=self._timeout,
+                    ),
+                    None,
+                )
             if config.provider == "anthropic":
                 fallback_model = (
                     anthropic_refusal_fallback_model(config.model)

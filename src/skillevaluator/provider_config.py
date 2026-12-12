@@ -71,6 +71,7 @@ CHAT_DEFAULT_MODELS = {
     "bedrock": CHAT_DEFAULT_BEDROCK,
     "openai-compatible": CHAT_DEFAULT_GATEWAY,
     "aimlapi": CHAT_DEFAULT_AIMLAPI,
+    "claude_cli": CHAT_DEFAULT_ANTHROPIC,
 }
 # SkillSpector sends its own structured-output requests, so its defaults move
 # only to models the pinned SkillSpector release supports, not with the chat
@@ -103,7 +104,14 @@ _EMBEDDING_DEFAULT_MODELS = {
     "openai-compatible": EMBEDDING_DEFAULT_GATEWAY,
     "aimlapi": "text-embedding-3-small",
 }
-_SUPPORTED_PROVIDERS = frozenset({"openai", "anthropic", "nv_build", "bedrock", "openai-compatible", "aimlapi"})
+_SUPPORTED_PROVIDERS = frozenset(
+    {"openai", "anthropic", "nv_build", "bedrock", "openai-compatible", "aimlapi", "claude_cli"}
+)
+# Set by CI systems on their runners; claude_cli is refused there.
+_CLAUDE_CLI_CI_REFUSAL = (
+    "SKILL_EVAL_LLM_PROVIDER=claude_cli runs on a personal Claude subscription and is refused in CI "
+    "({marker} is set). In CI, use an API-key provider."
+)
 _ANTHROPIC_DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _ANTHROPIC_INTERNAL_LABEL_RE = re.compile(r"^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$")
 _ANTHROPIC_IPV6_ZONE_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
@@ -666,6 +674,21 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
             litellm_model=f"bedrock/{model}",
             region=env.get("AWS_REGION") or "us-west-2",
         )
+    if provider == "claude_cli":
+        # Imported here: skillevaluator.utils imports this module.
+        from skillevaluator.utils.process_environment import ci_environment_marker
+
+        if marker := ci_environment_marker(env):
+            raise ProviderConfigurationError(_CLAUDE_CLI_CI_REFUSAL.format(marker=marker))
+        # The token is only ever handed to the Claude Code CLI, never sent to an API directly.
+        return ProviderConfig(
+            provider=provider,
+            model=model,
+            api_key=_required(env, "CLAUDE_CODE_OAUTH_TOKEN"),
+            base_url=None,
+            litellm_model=f"anthropic/{model}",
+            credential_env="CLAUDE_CODE_OAUTH_TOKEN",
+        )
 
     # Only openai-compatible can have model be an arbitrary deployment name, so only it reads the override.
     reasoning_model = reasoning_model_override(model, env)
@@ -702,7 +725,7 @@ def resolve_embedding_provider(environ: Mapping[str, str] | None = None) -> Prov
         or env.get("SKILL_EVAL_LLM_PROVIDER")
         or _selected_provider(env, "SKILL_EVAL_EMBEDDING_PROVIDER")
     ).lower()
-    if provider in {"anthropic", "bedrock"}:
+    if provider in {"anthropic", "bedrock", "claude_cli"}:
         raise ProviderConfigurationError(
             f"SKILL_EVAL_EMBEDDING_PROVIDER is required because {provider} does not provide embeddings. "
             "Set SKILL_EVAL_EMBEDDING_PROVIDER=nv_build|openai|aimlapi|openai-compatible (NVIDIA_API_KEY, "
@@ -1027,7 +1050,7 @@ def _selected_provider(environ: Mapping[str, str], variable: str) -> str:
     if len(available) > 1:
         choices = _SUPPORTED_PROVIDERS
         if "EMBEDDING" in variable:
-            choices = choices - {"anthropic", "bedrock"}
+            choices = choices - {"anthropic", "bedrock", "claude_cli"}
         example = next(provider for provider in available if provider in choices)
         raise ProviderConfigurationError(
             f"{variable} is required.\n"

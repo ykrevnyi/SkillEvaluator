@@ -16,6 +16,17 @@ All notable changes to SkillEvaluator are documented in this file.
   it is refused in CI, a skill's `runtime_env` cannot supply either variable,
   and `run_config.json` records the agent with `"auth": "claude_subscription"`.
   [Claude subscription login](docs/environment-variables.mdx#claude-subscription-login)
+- `SKILL_EVAL_LLM_PROVIDER=claude_cli` sends SkillEvaluator's own LLM calls
+  (the Tier 3 standard judge, report suggestions, dataset generation, and the
+  Tier 1 rubric and `--llm-verify` checks) through the Claude Code CLI on the
+  subscription login in `CLAUDE_CODE_OAUTH_TOKEN`, so a `local` Tier 3 run with
+  the `claude-code` subscription route needs no API key. Each call runs
+  `claude -p` with no tools, settings, MCP servers or session persistence in a
+  fresh configuration directory; the token reaches only the CLI. The provider
+  is never auto-selected, is refused in CI, provides no embeddings, is not
+  bridged to SkillSpector, and judges Tier 3 trials only in `--env-mode local`.
+  `run_config.json` records the judge with `"auth": "claude_subscription"`.
+  [The judge on your subscription](docs/environment-variables.mdx#the-judge-on-your-subscription)
 - `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
   script-lint checks when skill files change. It polls mtimes and sizes (no
   extra dependency), skips the same excluded directories as the pre-commit

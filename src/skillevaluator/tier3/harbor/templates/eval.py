@@ -722,6 +722,7 @@ DEFAULT_JUDGE_MODELS = {
     "nv_build": "nvidia/nemotron-3.5-lightning-30b-a3b",
     "bedrock": "us.anthropic.claude-opus-5-5",
     "openai-compatible": "nvidia/nvidia/nemotron-3-super-120b-long-ctx",
+    "claude_cli": "claude-opus-5-5",
 }
 JUDGE_REASONING_EFFORT = "medium"
 REASONING_MAX_COMPLETION_TOKENS = 32768
@@ -754,6 +755,7 @@ _CREDENTIAL_ENV_VARS = (
     "AWS_SESSION_TOKEN",
     "AWS_BEARER_TOKEN_BEDROCK",
     "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
 )
 
 
@@ -2123,6 +2125,10 @@ class _JudgeRefusedError(RuntimeError):
     """The judge model declined the request (a safety-classifier refusal or content filter)."""
 
 
+class _JudgeModelUnavailableError(RuntimeError):
+    """The judge model does not exist or the login cannot use it; the next fallback model may answer."""
+
+
 def _urlopen_with_schema_fallback(build_request, *, target_key, use_schema, timeout=90):
     """Open URL with retry, falling back to prompt-only on confirmed schema capability errors."""
     normalized_key = target_key if isinstance(target_key, SchemaTargetKey) else SchemaTargetKey(*target_key)
@@ -2488,6 +2494,108 @@ def _call_openai_compatible(
     return content.strip(), None
 
 
+# Copy of skillevaluator.inference.claude_cli (the drift test compares the argv):
+# the subscription token reaches only the Claude Code CLI, through its environment.
+_CLAUDE_CLI_PASSTHROUGH_ENV = (
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
+)
+_CLAUDE_CLI_TIMEOUT_SECONDS = 300
+
+
+def _claude_cli_argv(executable, model, system_prompt, response_schema):
+    argv = [
+        executable,
+        "-p",
+        "--model",
+        model,
+        "--output-format",
+        "json",
+        "--tools",
+        "",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+    ]
+    if system_prompt:
+        argv.extend(["--system-prompt", system_prompt])
+    if response_schema is not None:
+        argv.extend(["--json-schema", json.dumps(response_schema, separators=(",", ":"), sort_keys=True)])
+    return argv
+
+
+def _call_claude_cli(prompt, model, response_schema=None):
+    """Ask *model* through the Claude Code CLI on the operator's subscription login."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
+    if not token:
+        return None, "CLAUDE_CODE_OAUTH_TOKEN is required for the claude_cli provider"
+    executable = shutil.which("claude")
+    if not executable or not Path(executable).is_absolute():
+        return None, "claude_cli judge: the Claude Code CLI (`claude`) is not on the verifier PATH"
+    argv = _claude_cli_argv(executable, model, "You are a precise evaluation judge.", response_schema)
+    with tempfile.TemporaryDirectory(prefix="skillevaluator-claude-cli-") as config_dir:
+        env = {name: os.environ[name] for name in _CLAUDE_CLI_PASSTHROUGH_ENV if os.environ.get(name)}
+        env.update(
+            {
+                "HOME": config_dir,
+                "CLAUDE_CONFIG_DIR": config_dir,
+                "TMPDIR": config_dir,
+                "CLAUDE_CODE_OAUTH_TOKEN": token,
+                "DISABLE_TELEMETRY": "1",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            }
+        )
+        try:
+            completed = subprocess.run(  # nosec B603 - fixed argv, no shell
+                argv,
+                input=prompt,
+                capture_output=True,
+                text=True,
+                cwd=config_dir,
+                env=env,
+                timeout=_remaining_judge_timeout(_CLAUDE_CLI_TIMEOUT_SECONDS),
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return None, "Claude Code CLI request timed out"
+    try:
+        result = json.loads(completed.stdout) if completed.stdout.strip() else None
+    except ValueError:
+        result = None
+    if not isinstance(result, dict):
+        detail = completed.stderr.strip()[:500] or f"exit status {completed.returncode}"
+        return None, f"Claude Code CLI request failed: {detail}"
+    if result.get("is_error"):
+        status = result.get("api_error_status")
+        detail = str(result.get("result") or result.get("subtype") or "request failed")[:500]
+        if status == 404:
+            raise _JudgeModelUnavailableError(f"model not found: {detail}")
+        prefix = f"HTTP {status}: " if isinstance(status, int) else ""
+        return None, f"Claude Code CLI request failed: {prefix}{detail}"
+    if result.get("stop_reason") == "refusal":
+        raise _JudgeRefusedError("judge model declined the request (stop reason: refusal)")
+    structured = result.get("structured_output")
+    text = json.dumps(structured) if structured is not None else result.get("result")
+    return (text.strip() if isinstance(text, str) else ""), None
+
+
 def _record_judge_call(provenance, requested_model, sent_model):
     """Record the model that answered for the required judge in progress (see _call_required_judge)."""
     calls = _ACTIVE_JUDGE_CALLS.get()
@@ -2517,6 +2625,8 @@ def _call_judge_model(prompt, provider, model, max_tokens, temperature, response
         )
     if provider == "bedrock":
         return _call_bedrock(prompt, model, max_tokens, temperature, provenance=provenance)
+    if provider == "claude_cli":
+        return _call_claude_cli(prompt, model, response_schema=response_schema)
     return _call_openai_compatible(
         prompt,
         provider,
@@ -2541,6 +2651,8 @@ def _strict_judge_failure(error, provider=None):
     """
     if isinstance(error, _JudgeRefusedError):
         return str(error), False
+    if isinstance(error, _JudgeModelUnavailableError):
+        return str(error), True
     if isinstance(error, _StrictJudgeRequestLimitError):
         return str(error), True
     if isinstance(error, urllib.error.HTTPError):
@@ -2641,7 +2753,7 @@ def _call_public_llm_with_provenance(
         last_provenance = provenance
         try:
             content, error = call_model(candidate_model, provenance)
-        except _JudgeRefusedError as refusal:
+        except (_JudgeRefusedError, _JudgeModelUnavailableError) as refusal:
             # A classifier refusal is fallback-eligible like a missing model.
             errors.append(f"{candidate_model}: {refusal}")
             if not allow_model_fallback:

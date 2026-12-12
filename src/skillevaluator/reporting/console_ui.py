@@ -1598,6 +1598,10 @@ def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, lis
         ]
 
     adapter = os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
+    if not adapter and os.environ.get("SKILL_EVAL_LLM_PROVIDER", "").strip().lower() == "claude_cli":
+        return "SKILL_EVAL_LLM_PROVIDER=claude_cli is not bridged to SkillSpector", [
+            "export SKILLSPECTOR_PROVIDER=claude_cli to run it on your claude login"
+        ]
     cli = _skillspector_cli_provider_status()
     if cli is not None:
         # SkillEvaluator forwards no key to a local CLI provider: name the CLI and its login instead.

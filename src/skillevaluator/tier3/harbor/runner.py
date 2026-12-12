@@ -41,6 +41,7 @@ from uuid import uuid4
 
 from skillevaluator import __version__
 from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
+from skillevaluator.inference.claude_cli import CLAUDE_CLI_PROVIDER
 from skillevaluator.provider_config import (
     ADC_DISCOVERY_ENV_VARS,
     AIMLAPI_BASE_URL,
@@ -2137,6 +2138,9 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
         environment.update({name: os.environ[name] for name in _BEDROCK_HOST_ENV_VARS if os.environ.get(name)})
     elif config.provider == "nv_build":
         environment["NVIDIA_API_KEY"] = api_key
+    elif config.provider == CLAUDE_CLI_PROVIDER:
+        # The verifier hands it to the Claude Code CLI only (see templates/eval.py).
+        environment[CLAUDE_CODE_OAUTH_TOKEN_ENV] = api_key
     else:
         environment["OPENAI_API_KEY"] = api_key
         environment["OPENAI_BASE_URL"] = config.base_url or ""
@@ -2157,6 +2161,9 @@ def _local_agent_credentials(config: ProviderConfig) -> dict[str, str]:
     ANTHROPIC_API_KEY/ANTHROPIC_BASE_URL. NVIDIA Build is OpenAI-compatible, so
     it maps to the OPENAI_* pair pointing at its base URL.
     """
+    if config.provider == CLAUDE_CLI_PROVIDER:
+        # The subscription token is never an agent's API key.
+        return {}
     if config.provider == "anthropic":
         env = {"ANTHROPIC_API_KEY": config.api_key or ""}
         if config.base_url:
@@ -2204,9 +2211,9 @@ def _claude_subscription_errors(
             f"{CLAUDE_CODE_OAUTH_OPT_IN_ENV} cannot be combined with {local_sandbox.INHERIT_AGENT_KEYS_ENV}: "
             "an inherited ANTHROPIC_API_KEY would replace the subscription login."
         ]
-    if provider.provider != "anthropic" and model_sources.get("claude-code", "public provider default") == (
-        "public provider default"
-    ):
+    # The anthropic and claude_cli provider defaults are Claude models; other providers' are not.
+    model_source = model_sources.get("claude-code", "public provider default")
+    if provider.provider not in {"anthropic", CLAUDE_CLI_PROVIDER} and model_source == "public provider default":
         return [
             "claude-code needs an explicit Anthropic model on the Claude subscription route; "
             "set --agent-model claude-code=MODEL or harbor.agents.claude-code.model."
@@ -2285,6 +2292,12 @@ def _validate_agent_provider_credentials(
                 "CLAUDE_CODE_USE_VERTEX=1 requires a Google Cloud project ID. "
                 "Set ANTHROPIC_VERTEX_PROJECT_ID, GOOGLE_CLOUD_PROJECT, or GCP_PROJECT."
             ]
+
+    if provider.provider == CLAUDE_CLI_PROVIDER and "claude-code" in agents:
+        return [
+            f"claude-code with SKILL_EVAL_LLM_PROVIDER=claude_cli runs on the Claude subscription route; "
+            f"set {CLAUDE_CODE_OAUTH_OPT_IN_ENV}=1."
+        ]
 
     if provider.provider != "nv_build":
         supported_agents = {
@@ -3268,6 +3281,17 @@ def _judge_policies(environ: Mapping[str, str]) -> tuple[dict[str, str], list[st
     return policies, errors
 
 
+def _claude_cli_judge_route_error(provider: ProviderConfig, *, env_mode: str, grading_mode: str) -> str | None:
+    """Reject a claude_cli judge where the verifier has no Claude Code CLI to run it."""
+    if provider.provider != CLAUDE_CLI_PROVIDER or grading_mode == "custom_only" or env_mode == ENV_MODE_LOCAL:
+        return None
+    return (
+        "SKILL_EVAL_LLM_PROVIDER=claude_cli judges trials only with --env-mode local: the verifier calls the "
+        f"Claude Code CLI on this host, and {env_mode} verifiers have no CLI. Use an API-key provider, "
+        "or grading.mode custom_only."
+    )
+
+
 def _judge_model_config(
     provider: ProviderConfig,
     provider_env: Mapping[str, str],
@@ -3296,6 +3320,8 @@ def _judge_model_config(
         "override_applied": override_applied,
         "reasoning_effort": effective_reasoning_effort(provider.provider, capability, JUDGE_REASONING_EFFORT),
     }
+    if provider.provider == CLAUDE_CLI_PROVIDER:
+        configuration["auth"] = "claude_subscription"
     if character_facts := provider_env.get("SKILL_EVAL_JUDGE_CHARACTER_FACTS"):
         configuration["character_facts"] = character_facts
     # Only a known value is recorded; the run stops before trials on any other.
@@ -6194,6 +6220,9 @@ def _run_harbor_eval_impl(
     if judge_policy_errors:
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail="invalid judge policy"))
         return {"error": judge_policy_errors}
+    if judge_route_error := _claude_cli_judge_route_error(provider, env_mode=env_mode, grading_mode=grading_mode):
+        reporter.emit(ProgressEvent(stage="configuration", state="failed", detail="unsupported judge route"))
+        return {"error": [judge_route_error]}
     if workspace_mode not in {"isolated", "group"}:
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail="invalid workspace mode"))
         return {"error": ["skill_workspace.mode must be isolated or group"]}
@@ -6411,6 +6440,20 @@ def _run_harbor_eval_impl(
                     "provider": provider.provider,
                     "model": None,
                     "fallback_model": provider.model,
+                    "status": "inconclusive",
+                    "detail": detail,
+                }
+            )
+        elif provider.provider == CLAUDE_CLI_PROVIDER:
+            detail = "Claude subscription login is not checked against the model catalog"
+            probe_degraded.append(f"standard grader: {detail}")
+            judge_config["catalog_verification"] = "inconclusive"
+            credential_validation_targets.append(
+                {
+                    "labels": ["standard grader"],
+                    "provider": provider.provider,
+                    "model": judge_config["model"],
+                    "auth": "claude_subscription",
                     "status": "inconclusive",
                     "detail": detail,
                 }

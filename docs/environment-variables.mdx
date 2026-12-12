@@ -25,7 +25,7 @@ These variables select and configure the provider used for LLM-backed checks and
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SKILL_EVAL_LLM_PROVIDER` | auto-selected (see below) | Provider for chat and judging: `openai`, `anthropic`, `nv_build`, `aimlapi`, `bedrock`, or `openai-compatible`. |
+| `SKILL_EVAL_LLM_PROVIDER` | auto-selected (see below) | Provider for chat and judging: `openai`, `anthropic`, `nv_build`, `aimlapi`, `bedrock`, `openai-compatible`, or `claude_cli` (never auto-selected; see [Claude subscription login](#claude-subscription-login)). |
 | `SKILL_EVAL_LLM_MODEL` | OpenAI: `gpt-6.1-sol`; Anthropic: `claude-opus-5-5`; NVIDIA Build: `nvidia/nemotron-3.5-lightning-30b-a3b`; AI/ML API: `openai/gpt-6.1-sol`; OpenAI-compatible: `nvidia/nvidia/nemotron-3-super-120b-long-ctx`; Bedrock: `us.anthropic.claude-opus-5-5` | Chat model override. For gateways, use the exact catalog ID when it differs from the default. Setting it to an empty string is a configuration error. For a lower-cost OpenAI option, use `gpt-5.4-mini`. |
 | `SKILL_EVAL_LLM_BASE_URL` | provider default endpoint | Endpoint override; takes precedence over `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL`. Required for `openai-compatible`. Ignored by `nv_build` and `aimlapi`, whose endpoints are fixed to `https://integrate.api.nvidia.com/v1` and `https://api.aimlapi.com/v1` — point a custom endpoint at the `openai-compatible` provider instead. |
 | `SKILL_EVAL_LLM_REASONING_MODEL` | unset | For `openai-compatible` using an API key, names the underlying GPT-5 or GPT-6 model behind the deployment alias in `SKILL_EVAL_LLM_MODEL`. Azure OpenAI v1 reasoning requests use `max_completion_tokens` and omit custom `temperature`. The reasoning identity applies only to requests for that deployment, including judge overrides that select it. Requests for a different judge or fallback model use their own identity. |
@@ -182,7 +182,7 @@ SKILLEVALUATOR_CLAUDE_CODE_OAUTH=1 skillevaluator tier3 evaluate ./my-skill \
 
 - **Explicit only.** A `CLAUDE_CODE_OAUTH_TOKEN` alone changes nothing. SkillEvaluator never selects this route on its own and never falls back to it.
 - **What the agent receives.** `claude-code` gets `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_FORCE_OAUTH=1`, and no `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or `ANTHROPIC_BASE_URL`. It calls Anthropic directly: the OpenAI-compatible gateway route and the NVIDIA Build bridge are not used for `claude-code`. Other agents in the same run keep their own routes.
-- **The evaluator keeps its provider.** Dataset generation, the standard judge, and report suggestions still use `SKILL_EVAL_LLM_PROVIDER` and its key.
+- **The evaluator keeps its provider.** Dataset generation, the standard judge, and report suggestions still use `SKILL_EVAL_LLM_PROVIDER` and its key. To run them on the subscription too, see [The judge on your subscription](#the-judge-on-your-subscription).
 - **Model.** With the `anthropic` provider, `claude-code` uses the provider model; with `openai-compatible`, it uses the native Claude default (`claude-opus-5-5`). With any other provider, set a Claude model with `--agent-model claude-code=MODEL` or `harbor.agents.claude-code.model`.
 - **Modes and conflicts.** Only `--env-mode local`, `docker`, and `kata` are supported. The route cannot be combined with `CLAUDE_CODE_USE_VERTEX=1`, or in `local` mode with `SKILLEVALUATOR_LOCAL_INHERIT_AGENT_KEYS`, because an inherited `ANTHROPIC_API_KEY` would replace the subscription login.
 - **Refused in CI.** When `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`, `TF_BUILD`, `BUILDKITE`, `TEAMCITY_VERSION`, or `CODEBUILD_BUILD_ID` is set to anything other than an empty value, `0`, `false`, `no`, or `off`, the run stops before any trial starts. There is no override.
@@ -191,13 +191,31 @@ SKILLEVALUATOR_CLAUDE_CODE_OAUTH=1 skillevaluator tier3 evaluate ./my-skill \
 - **Record.** `run_config.json` marks the agent with `"auth": "claude_subscription"` under `agents` and in its `credential_validation` target. The model catalog check needs an API key, so that target is `inconclusive` and the credential-validation stage reports `degraded`: the login is first used when the trial runs.
 - **Cost.** Trials count against your subscription's usage limits. Anthropic's terms set how a personal or team subscription may be used, so check them before you use one.
 
+#### The judge on your subscription
+
+`SKILL_EVAL_LLM_PROVIDER=claude_cli` sends SkillEvaluator's own LLM calls through the Claude Code CLI on the same `CLAUDE_CODE_OAUTH_TOKEN`: the Tier 3 standard judge, report suggestions, dataset generation, and the Tier 1 rubric and `--llm-verify` checks. With the agent route above, a full Tier 3 run needs no API key:
+
+```bash title="Agent and judge on your Claude subscription"
+export CLAUDE_CODE_OAUTH_TOKEN='...'   # from `claude setup-token`
+SKILLEVALUATOR_CLAUDE_CODE_OAUTH=1 SKILL_EVAL_LLM_PROVIDER=claude_cli \
+  skillevaluator tier3 evaluate ./my-skill --agents claude-code --env-mode local
+```
+
+- **The token never goes to an API directly.** Each call runs `claude -p` with the prompt on stdin, no tools, no setting sources, no MCP servers, no session persistence, and a fresh, empty configuration directory, so your own Claude Code settings, hooks, plugins, and `CLAUDE.md` never reach it. The CLI receives `CLAUDE_CODE_OAUTH_TOKEN` and the variables it needs to reach Anthropic (`PATH`, locale, certificate, and proxy settings), and no `ANTHROPIC_*` variable. The judge's JSON schema goes to the CLI's `--json-schema`.
+- **Explicit only, refused in CI.** It is never selected automatically, and with a CI variable set (the same list as above) every command that needs the provider stops with a configuration error.
+- **Model.** `SKILL_EVAL_LLM_MODEL` selects the Claude model (default `claude-opus-5-5`); `LLM_JUDGE_MODEL`, `SKILL_EVAL_JUDGE_MODEL`, and `LLM_JUDGE_FALLBACK_MODELS` work as for other providers. A model the subscription cannot use counts as unavailable, so the next fallback model answers. Temperature, output-token limits, and reasoning effort are left to the CLI.
+- **Where the CLI runs.** The `claude` CLI must be on `PATH` through an absolute entry. The Tier 3 judge runs in the verifier, so it is supported only with `--env-mode local`, where the verifier runs on this host; other modes stop before trials start unless `grading.mode` is `custom_only`.
+- **Not covered.** It provides no embeddings, so Tier 2 needs `SKILL_EVAL_EMBEDDING_PROVIDER`. It is not bridged to SkillSpector: the `--llm` security analysis stops with a setup message unless you also set `SKILLSPECTOR_PROVIDER=claude_cli` (see [Local CLI providers](#local-cli-providers)). As a Tier 3 evaluator provider it supports only the `claude-code` agent, on the subscription route above, and it is the default agent.
+- **Record.** `run_config.json` records the judge with `"provider": "claude_cli"` and `"auth": "claude_subscription"`, and its `credential_validation` target as `inconclusive`. Each trial's reward records `claude_cli` as the judge provider.
+- **Cost.** Every judge call is a CLI session that counts against your subscription's usage limits.
+
 ## Embeddings
 
 Tier 2 semantic checks use an OpenAI-compatible embeddings API. Workflow context lives in [Providers & Credentials](/skills/skillevaluator/configuration#embeddings) and [Tier 2: Deduplication](/skills/skillevaluator/tier2-deduplication).
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SKILL_EVAL_EMBEDDING_PROVIDER` | falls back to `SKILL_EVAL_LLM_PROVIDER` | Embedding provider: `openai`, `nv_build`, `aimlapi`, or `openai-compatible`. `anthropic` and `bedrock` are rejected — they provide no embeddings API. |
+| `SKILL_EVAL_EMBEDDING_PROVIDER` | falls back to `SKILL_EVAL_LLM_PROVIDER` | Embedding provider: `openai`, `nv_build`, `aimlapi`, or `openai-compatible`. `anthropic`, `bedrock`, and `claude_cli` are rejected — they provide no embeddings API. |
 | `SKILL_EVAL_EMBEDDING_MODEL` | `text-embedding-3-small` for OpenAI, `nvidia/nemotron-3.5-embed-1b` for NVIDIA Build on GitHub main, `text-embedding-3-small` for AI/ML API, `nvidia/nvidia/nemotron-3-embed-1b` for OpenAI-compatible gateways | Select an embedding model using the exact provider catalog ID. With NVIDIA Build on PyPI 1.2.1, set this to `nvidia/nemotron-3.5-embed-1b` because the built-in endpoint retired. |
 | `SKILL_EVAL_EMBEDDING_BASE_URL` | provider default endpoint | Embedding endpoint override; for `openai-compatible` it falls back to `SKILL_EVAL_LLM_BASE_URL`. Ignored by `nv_build` and `aimlapi`, whose endpoints are fixed to `https://integrate.api.nvidia.com/v1` and `https://api.aimlapi.com/v1` — use `openai-compatible` for a custom endpoint. |
 | `SKILL_EVAL_EMBEDDING_API_KEY` | falls back to `SKILL_EVAL_LLM_API_KEY` | API key for `openai-compatible` embeddings. `openai`, `nv_build` and `aimlapi` use their own provider keys. |

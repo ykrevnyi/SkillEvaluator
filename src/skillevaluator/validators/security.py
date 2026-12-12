@@ -965,6 +965,20 @@ def _skillspector_cli_provider_refusal(status: _SkillSpectorCliProviderStatus | 
     return None
 
 
+def _claude_cli_bridge_refusal(environ: Mapping[str, str] | None = None) -> str | None:
+    """Why the LLM stage cannot run on SKILL_EVAL_LLM_PROVIDER=claude_cli without its own SkillSpector provider."""
+    source = os.environ if environ is None else environ
+    if source.get("SKILLSPECTOR_PROVIDER", "").strip() or (
+        source.get("SKILL_EVAL_LLM_PROVIDER", "").strip().lower() != "claude_cli"
+    ):
+        return None
+    return (
+        "skillspector-llm did not run: SKILL_EVAL_LLM_PROVIDER=claude_cli is not bridged to SkillSpector. "
+        "Set SKILLSPECTOR_PROVIDER=claude_cli to run the analysis on your claude login, "
+        "or rerun without --llm."
+    )
+
+
 def _with_cli_provider_hint(message: str, status: _SkillSpectorCliProviderStatus | None) -> str:
     """Append fixed login advice when a failed LLM stage ran on a local CLI provider.
 
@@ -4212,7 +4226,7 @@ class SecurityValidator(ValidatorBase):
             cli_provider = _skillspector_cli_provider_status(
                 scanned_roots=self._scanned_roots(scan_root, original_root)
             )
-            refusal = _skillspector_cli_provider_refusal(cli_provider)
+            refusal = _skillspector_cli_provider_refusal(cli_provider) or _claude_cli_bridge_refusal()
             if refusal is not None:
                 # SkillSpector is not started; the static stage's findings are kept.
                 result.add_error(refusal)

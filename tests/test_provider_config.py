@@ -94,7 +94,8 @@ def test_chat_default_models_are_the_single_source_of_truth() -> None:
 def test_skillspector_defaults_cover_every_provider_and_keep_supported_claude_models() -> None:
     from skillevaluator.provider_config import CHAT_DEFAULT_MODELS, SKILLSPECTOR_DEFAULT_MODELS
 
-    assert SKILLSPECTOR_DEFAULT_MODELS.keys() == CHAT_DEFAULT_MODELS.keys()
+    # claude_cli is not bridged to SkillSpector, so it has no SkillSpector default.
+    assert SKILLSPECTOR_DEFAULT_MODELS.keys() == CHAT_DEFAULT_MODELS.keys() - {"claude_cli"}
     # Literals, re-validated against the pinned SkillSpector release before they change.
     assert SKILLSPECTOR_DEFAULT_MODELS == {
         "openai": "gpt-6.1-sol",
@@ -400,7 +401,7 @@ def test_nvidia_build_is_inferred_from_its_public_key() -> None:
         (
             resolve_llm_provider,
             "SKILL_EVAL_LLM_PROVIDER",
-            {"aimlapi", "anthropic", "bedrock", "nv_build", "openai", "openai-compatible"},
+            {"aimlapi", "anthropic", "bedrock", "claude_cli", "nv_build", "openai", "openai-compatible"},
         ),
         (
             resolve_embedding_provider,
@@ -637,7 +638,8 @@ def test_llm_provider_error_lists_supported_choices() -> None:
 
     assert (
         str(exc_info.value)
-        == "SKILL_EVAL_LLM_PROVIDER must be one of: aimlapi, anthropic, bedrock, nv_build, openai, openai-compatible."
+        == "SKILL_EVAL_LLM_PROVIDER must be one of: aimlapi, anthropic, bedrock, claude_cli, nv_build, openai, "
+        "openai-compatible."
     )
 
 

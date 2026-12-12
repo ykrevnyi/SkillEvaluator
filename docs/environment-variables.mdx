@@ -170,6 +170,27 @@ SkillEvaluator accepts these two providers of the pinned SkillSpector release (v
 
 `uv` reads `XDG_DATA_HOME` too. When SkillEvaluator starts SkillSpector through `uv tool run`, it keeps `uv` on the Python and tool directories it uses without that variable, so a custom OpenCode data directory does not make `uv` set the scanner up again.
 
+### Claude subscription login
+
+`SKILLEVALUATOR_CLAUDE_CODE_OAUTH=1` runs the `claude-code` agent on your Claude subscription instead of an API key. Create a long-lived token with `claude setup-token` and export it as `CLAUDE_CODE_OAUTH_TOKEN`. This route is for local, interactive use on your own account. In CI, use an API-key provider.
+
+```bash title="claude-code on your Claude subscription"
+export CLAUDE_CODE_OAUTH_TOKEN='...'   # from `claude setup-token`
+SKILLEVALUATOR_CLAUDE_CODE_OAUTH=1 skillevaluator tier3 evaluate ./my-skill \
+  --agents claude-code --agent-model claude-code=claude-haiku-5-5 --env-mode local
+```
+
+- **Explicit only.** A `CLAUDE_CODE_OAUTH_TOKEN` alone changes nothing. SkillEvaluator never selects this route on its own and never falls back to it.
+- **What the agent receives.** `claude-code` gets `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_FORCE_OAUTH=1`, and no `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or `ANTHROPIC_BASE_URL`. It calls Anthropic directly: the OpenAI-compatible gateway route and the NVIDIA Build bridge are not used for `claude-code`. Other agents in the same run keep their own routes.
+- **The evaluator keeps its provider.** Dataset generation, the standard judge, and report suggestions still use `SKILL_EVAL_LLM_PROVIDER` and its key.
+- **Model.** With the `anthropic` provider, `claude-code` uses the provider model; with `openai-compatible`, it uses the native Claude default (`claude-opus-5-5`). With any other provider, set a Claude model with `--agent-model claude-code=MODEL` or `harbor.agents.claude-code.model`.
+- **Modes and conflicts.** Only `--env-mode local`, `docker`, and `kata` are supported. The route cannot be combined with `CLAUDE_CODE_USE_VERTEX=1`, or in `local` mode with `SKILLEVALUATOR_LOCAL_INHERIT_AGENT_KEYS`, because an inherited `ANTHROPIC_API_KEY` would replace the subscription login.
+- **Refused in CI.** When `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`, `TF_BUILD`, `BUILDKITE`, `TEAMCITY_VERSION`, or `CODEBUILD_BUILD_ID` is set to anything other than an empty value, `0`, `false`, `no`, or `off`, the run stops before any trial starts. There is no override.
+- **A skill cannot supply it.** `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_FORCE_OAUTH` are operator-owned: a `harbor.runtime_env` that names either one fails the run.
+- **Redaction.** The token is masked like any other credential in progress output, Harbor diagnostics, and retained trial files. `run_config.json` never holds it.
+- **Record.** `run_config.json` marks the agent with `"auth": "claude_subscription"` under `agents` and in its `credential_validation` target. The model catalog check needs an API key, so that target is `inconclusive` and the credential-validation stage reports `degraded`: the login is first used when the trial runs.
+- **Cost.** Trials count against your subscription's usage limits. Anthropic's terms set how a personal or team subscription may be used, so check them before you use one.
+
 ## Embeddings
 
 Tier 2 semantic checks use an OpenAI-compatible embeddings API. Workflow context lives in [Providers & Credentials](/skills/skillevaluator/configuration#embeddings) and [Tier 2: Deduplication](/skills/skillevaluator/tier2-deduplication).
@@ -222,6 +243,7 @@ execution environments are covered in
 | `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` | `21600` | Wall-clock limit, in seconds, for one `gym eval run` (one agent and arm); must be a finite number greater than 0. With Vertex AI ADC credentials it is also capped to the token's lifetime. On timeout, Ctrl-C, SIGTERM or SIGHUP, Gym's process group gets SIGTERM and 30 seconds to clean up its servers and sandboxes, then SIGKILL; a second Ctrl-C skips the wait. If the group still cannot be confirmed stopped after one last SIGKILL, no further arm starts. After a timeout, the run then finishes as failed with that error and keeps the scores of the arms that finished; after an interruption, the progress output reports it. |
 | `SKILLEVALUATOR_LOCAL_ALLOW_NET` | `true` | Network egress for local-mode trials. Set to `0` to airgap a skill that must not reach the network. Incompatible with the `nv_build` provider — NVIDIA Build local agents require network access, so airgapped runs are rejected up front. |
 | `SKILLEVALUATOR_LOCAL_STRICT_READS` | `false` | Tightens the sandbox's read-only view of the host system to a stricter path set. |
+| `SKILLEVALUATOR_CLAUDE_CODE_OAUTH` | unset | Set to `1`, `true`, `yes`, or `on` to run the `claude-code` agent on the Claude subscription login in `CLAUDE_CODE_OAUTH_TOKEN` instead of an API key. For local use on your own account; refused in CI. See [Claude subscription login](#claude-subscription-login). |
 | `SKILLEVALUATOR_LOCAL_INHERIT_AGENT_KEYS` | `false` | When true, local-mode trials inherit the host's agent credential variables into their ambient environment. Off by default so a hostile skill command cannot read credentials — agents and verifiers receive credentials per-exec instead. |
 | `SKILLEVALUATOR_RUNTIME_DIR` | `~/.local/share/skillevaluator/runtimes` | Root for managed Tier 1 scanner downloads and Tier 3 local-mode agent CLIs. Use a dedicated subdirectory. See [offline scanner setup](/skills/skillevaluator/installation-options#system-tools). |
 | `SKILLEVALUATOR_DISABLE_CUSTOM_BACKENDS` | unset (custom backends enabled) | Set to `1`, `true`, or `yes` (case-insensitive, with surrounding whitespace ignored) to hide every installed custom execution backend and reject its mode. Other values leave discovery enabled. Built-in modes remain available. See [Custom execution backends](/skills/skillevaluator/agents-and-sandboxes#custom-execution-backends). |

@@ -341,6 +341,7 @@ Both roles resolve from the operator's environment; a skill's `evals/config.yml`
 
 - **NVIDIA Build, one key** (`--env-mode docker`, `kata`, or `local`): a single `NVIDIA_API_KEY` powers the evaluator and all three supported agents — `opencode` calls NVIDIA Build directly, while `claude-code` and `codex` route through SkillEvaluator's compatibility bridge (in-container in Docker and Kata modes; an authenticated in-process host bridge in `local` mode). Agent models must be full NVIDIA Build catalog IDs in `publisher/model` form.
 - **NVIDIA Build on Harbor cloud modes** (`daytona`, `e2b`, ...): the bridge is not available. `claude-code` needs its own native `ANTHROPIC_API_KEY`, `codex` needs a full OpenAI Responses API credential (`OPENAI_API_KEY` plus `OPENAI_BASE_URL`), and each needs an explicit model via `--agent-model` or `harbor.agents.<agent>.model`.
+- **Claude subscription** (`--env-mode local`, `docker`, or `kata`): with `SKILLEVALUATOR_CLAUDE_CODE_OAUTH=1` and `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, `claude-code` runs on your Claude subscription with any evaluator provider, and no gateway or bridge is used for it. For local use on your own account; refused in CI. See [Claude subscription login](/skills/skillevaluator/environment-variables#claude-subscription-login).
 - **Matching native provider**: when the evaluator provider is the agent's own (for example `anthropic` with `claude-code`, or `openai` with `codex`), the same key serves both roles automatically.
 - **OpenAI-compatible gateway**: Codex, OpenCode, and Claude Code inherit the shared URL and key. The gateway must support the selected harness's API and model. Explicit Claude credentials and endpoint settings take precedence as described above. Codex and OpenCode have no separate endpoint on this route: a host `OPENAI_API_KEY` or `OPENAI_BASE_URL` is ignored.
 
@@ -405,7 +406,7 @@ exports it and approves the variable name in
 [authenticated CLI example](/skills/skillevaluator/cookbook-authenticated-cli)
 and [MCP server examples](/skills/skillevaluator/mcp-servers).
 
-- Any operator-owned credential name (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `NVIDIA_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`) fails the run with `harbor.runtime_env contains operator-owned credential name(s)`.
+- Any operator-owned credential name (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `NVIDIA_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_FORCE_OAUTH`) fails the run with `harbor.runtime_env contains operator-owned credential name(s)`.
 - A `${NVIDIA_API_KEY}`-style reference to an operator-owned credential inside any value is rejected too, so a credential cannot be aliased under a different name.
 
 ### Blocked `runtime_env` names
@@ -414,7 +415,7 @@ Names that control the launcher, credentials, or dynamic runtime are rejected:
 
 | Blocked group | Examples |
 | --- | --- |
-| Operator-owned agent credentials | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `NVIDIA_API_KEY`, `CLAUDE_CODE_USE_BEDROCK` — as names or as `${...}` references in values |
+| Operator-owned agent credentials | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `NVIDIA_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_FORCE_OAUTH` — as names or as `${...}` references in values |
 | Host path and loader control | `PATH`, `PATHEXT`, `LD_*`, `DYLD_*`, `PYTHON*` |
 | Container and backend selection | `DOCKER_*`, `COMPOSE_*`, `HARBOR_*`, plus each Harbor backend's own credential variables |
 | AWS credential chain | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_PROFILE`, `AWS_ROLE_ARN`, and the rest of the `AWS_*` credential-chain variables |

@@ -6,6 +6,16 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `SKILLEVALUATOR_CLAUDE_CODE_OAUTH=1` runs the Tier 3 `claude-code` agent on
+  the Claude subscription login in `CLAUDE_CODE_OAUTH_TOKEN` (from
+  `claude setup-token`) instead of an API key, with any evaluator provider, in
+  `local`, `docker`, and `kata` mode. The agent gets the token and
+  `CLAUDE_FORCE_OAUTH=1` and no Anthropic key or base URL; the gateway route
+  and the NVIDIA Build bridge are not used for it, and the judge keeps its own
+  provider. The route is an explicit opt-in for local use on your own account:
+  it is refused in CI, a skill's `runtime_env` cannot supply either variable,
+  and `run_config.json` records the agent with `"auth": "claude_subscription"`.
+  [Claude subscription login](docs/environment-variables.mdx#claude-subscription-login)
 - `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
   script-lint checks when skill files change. It polls mtimes and sizes (no
   extra dependency), skips the same excluded directories as the pre-commit

@@ -8,6 +8,19 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
+# Set by CI systems on their runners.
+CI_ENV_NAMES = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
+    "TF_BUILD",
+    "BUILDKITE",
+    "TEAMCITY_VERSION",
+    "CODEBUILD_BUILD_ID",
+)
+_CI_ENV_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+
 
 def child_process_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """Return a child environment without inherited observability exporters."""
@@ -16,3 +29,13 @@ def child_process_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
         if key.startswith(("OTEL_", "DD_", "SKILLEVALUATOR_TELEMETRY_")):
             child_env.pop(key, None)
     return child_env
+
+
+def ci_environment_marker(environ: Mapping[str, str] | None = None) -> str | None:
+    """Return the first variable that marks a CI runner, or ``None`` outside CI."""
+    source = os.environ if environ is None else environ
+    for name in CI_ENV_NAMES:
+        value = source.get(name, "").strip().lower()
+        if value and value not in _CI_ENV_FALSE_VALUES:
+            return name
+    return None

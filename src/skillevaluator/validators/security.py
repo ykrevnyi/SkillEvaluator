@@ -80,6 +80,7 @@ from skillevaluator.skillspector_references import (
 )
 from skillevaluator.spdx import is_spdx_only_html_comment
 from skillevaluator.utils.path_security import matches_filesystem_name
+from skillevaluator.utils.process_environment import CI_ENV_NAMES, ci_environment_marker
 from skillevaluator.utils.scanner_install import prepare_skillspector, skillspector_uv_directory_env
 from skillevaluator.utils.secure_fs import (
     MAX_SECURE_DIRECTORY_DEPTH,
@@ -357,19 +358,9 @@ _SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED = "skillspector-llm did not run: its wor
 _SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN = (
     "skillspector-llm did not run: the temporary directory is inside the directory being scanned"
 )
-# Set by CI systems on their runners. A local CLI provider is refused there:
-# the analysis would run on a personal login instead of an API key.
-_CI_ENV_NAMES = (
-    "CI",
-    "GITHUB_ACTIONS",
-    "GITLAB_CI",
-    "JENKINS_URL",
-    "TF_BUILD",
-    "BUILDKITE",
-    "TEAMCITY_VERSION",
-    "CODEBUILD_BUILD_ID",
-)
-_CI_ENV_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+# A local CLI provider is refused on a CI runner: the analysis would run on a
+# personal login instead of an API key.
+_CI_ENV_NAMES = CI_ENV_NAMES
 
 _SKILLSPECTOR_LLM_FAILURE_MARKERS = (
     "authorization failed",
@@ -880,16 +871,6 @@ def _inside_scanned_tree(path: str | Path, roots: Iterable[Path], *, include_sel
     return False
 
 
-def _ci_environment_marker(environ: Mapping[str, str] | None = None) -> str | None:
-    """Return the first variable that marks a CI runner, or ``None`` outside CI."""
-    source = os.environ if environ is None else environ
-    for name in _CI_ENV_NAMES:
-        value = source.get(name, "").strip().lower()
-        if value and value not in _CI_ENV_FALSE_VALUES:
-            return name
-    return None
-
-
 # Why an agent CLI that PATH resolves is not used. Each completes "the <cli> on PATH ...".
 _CLI_BINARY_NOT_ABSOLUTE = "resolves through a relative PATH entry or the current directory"
 _CLI_BINARY_IN_SCANNED_TREE = "is inside the directory being scanned"
@@ -952,7 +933,7 @@ def _skillspector_cli_provider_status(
         provider=provider,
         binary=spec.binary,
         login_command=spec.login_command,
-        ci_marker=_ci_environment_marker(source),
+        ci_marker=ci_environment_marker(source),
         binary_path=binary_path,
         binary_issue=binary_issue,
     )
@@ -1021,7 +1002,7 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
 
     if skillspector_provider:
         cli_provider = _SKILLSPECTOR_CLI_PROVIDERS.get(skillspector_provider)
-        if cli_provider is not None and _ci_environment_marker(source) is None:
+        if cli_provider is not None and ci_environment_marker(source) is None:
             # The CLI authenticates with its own login, so no provider
             # credential is forwarded: only what locates that login.
             child_env["SKILLSPECTOR_PROVIDER"] = skillspector_provider

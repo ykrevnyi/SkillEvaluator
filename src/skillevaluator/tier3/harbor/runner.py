@@ -132,9 +132,15 @@ from skillevaluator.tier3.harbor.collector import (
     validate_harbor_job_result,
 )
 from skillevaluator.tier3.harbor.credential_policy import (
+    CLAUDE_CODE_OAUTH_OPT_IN_ENV,
+    CLAUDE_CODE_OAUTH_TOKEN_ENV,
+    CLAUDE_FORCE_OAUTH_ENV,
+    claude_code_subscription_selected,
+    is_operator_owned_or_provider_secret,
+)
+from skillevaluator.tier3.harbor.credential_policy import (
     OPERATOR_OWNED_AGENT_ENV as _OPERATOR_OWNED_AGENT_ENV,
 )
-from skillevaluator.tier3.harbor.credential_policy import is_operator_owned_or_provider_secret
 from skillevaluator.tier3.harbor.endpoint_failure import (
     detect_model_endpoint_failure,
     endpoint_failure_warning,
@@ -214,6 +220,7 @@ from skillevaluator.tier3_environments import (
     load_custom_backend,
 )
 from skillevaluator.utils.path_security import matches_filesystem_name
+from skillevaluator.utils.process_environment import ci_environment_marker
 from skillevaluator.utils.redaction import is_sensitive_key, redact_sensitive_text
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 
@@ -2159,6 +2166,54 @@ def _local_agent_credentials(config: ProviderConfig) -> dict[str, str]:
     return {name: value for name, value in env.items() if value}
 
 
+def _claude_subscription_credentials() -> dict[str, str]:
+    """Return the operator's Claude subscription login for claude-code, and the switch that makes the CLI use it."""
+    token = os.environ.get(CLAUDE_CODE_OAUTH_TOKEN_ENV, "").strip()
+    return {CLAUDE_CODE_OAUTH_TOKEN_ENV: token, CLAUDE_FORCE_OAUTH_ENV: "1"} if token else {}
+
+
+def _claude_subscription_errors(
+    provider: ProviderConfig,
+    agent_runtime_env: Mapping[str, str],
+    model_sources: Mapping[str, str],
+    *,
+    env_mode: str,
+) -> list[str]:
+    """Reject a claude-code subscription route that is unsafe or cannot run."""
+    from skillevaluator.tier3.harbor import local_sandbox
+
+    if ci_name := ci_environment_marker():
+        return [
+            f"{CLAUDE_CODE_OAUTH_OPT_IN_ENV} runs claude-code on a personal Claude subscription and is refused "
+            f"in CI ({ci_name} is set). In CI, use an API-key provider."
+        ]
+    if env_mode not in HARBOR_DOCKER_ENGINE_ENV_MODES | {ENV_MODE_LOCAL}:
+        return [f"{CLAUDE_CODE_OAUTH_OPT_IN_ENV} supports only --env-mode local, docker, or kata."]
+    if not agent_runtime_env.get(CLAUDE_CODE_OAUTH_TOKEN_ENV, "").strip():
+        return [
+            f"{CLAUDE_CODE_OAUTH_OPT_IN_ENV}=1 requires {CLAUDE_CODE_OAUTH_TOKEN_ENV} in the operator host "
+            "environment; run `claude setup-token` to create one."
+        ]
+    if (
+        os.environ.get("CLAUDE_CODE_USE_VERTEX", "").strip() == "1"
+        or agent_runtime_env.get("CLAUDE_CODE_USE_VERTEX", "").strip() == "1"
+    ):
+        return [f"{CLAUDE_CODE_OAUTH_OPT_IN_ENV} conflicts with CLAUDE_CODE_USE_VERTEX=1; select one Claude route."]
+    if env_mode == ENV_MODE_LOCAL and local_sandbox.coerce_flag(None, env_var=local_sandbox.INHERIT_AGENT_KEYS_ENV):
+        return [
+            f"{CLAUDE_CODE_OAUTH_OPT_IN_ENV} cannot be combined with {local_sandbox.INHERIT_AGENT_KEYS_ENV}: "
+            "an inherited ANTHROPIC_API_KEY would replace the subscription login."
+        ]
+    if provider.provider != "anthropic" and model_sources.get("claude-code", "public provider default") == (
+        "public provider default"
+    ):
+        return [
+            "claude-code needs an explicit Anthropic model on the Claude subscription route; "
+            "set --agent-model claude-code=MODEL or harbor.agents.claude-code.model."
+        ]
+    return []
+
+
 def _validate_agent_provider_credentials(
     provider: ProviderConfig,
     agents: list[str],
@@ -2172,6 +2227,16 @@ def _validate_agent_provider_credentials(
     """Reject provider-to-agent combinations that cannot use the selected API."""
     model_sources = agent_model_sources or {}
     models = agent_models or {}
+
+    if "claude-code" in agents and claude_code_subscription_selected():
+        subscription_errors = _claude_subscription_errors(provider, agent_runtime_env, model_sources, env_mode=env_mode)
+        if subscription_errors:
+            return subscription_errors
+        # The subscription route never uses the evaluator provider, so the
+        # provider-specific claude-code rules below do not apply to it.
+        agents = [agent for agent in agents if agent != "claude-code"]
+        if not agents:
+            return []
 
     if "hermes" in agents:
         if provider.provider != "nv_build" or env_mode != "docker":
@@ -3291,6 +3356,8 @@ def _agent_credentials(
     environment_kwargs: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Resolve operator-owned credentials for exactly one agent runtime."""
+    if agent == "claude-code" and claude_code_subscription_selected():
+        return _claude_subscription_credentials()
     if provider.provider == "nv_build":
         if agent in {"opencode", "hermes"}:
             if env_mode == ENV_MODE_LOCAL:
@@ -3356,6 +3423,16 @@ def _agent_provider_config(
     env_mode: str,
 ) -> ProviderConfig:
     """Describe the API provider the selected agent will actually call."""
+    if agent == "claude-code" and credentials.get(CLAUDE_FORCE_OAUTH_ENV) == "1":
+        resolved_model = model.removeprefix("anthropic/")
+        return ProviderConfig(
+            provider="anthropic",
+            model=resolved_model,
+            api_key=None,
+            base_url=None,
+            litellm_model=f"anthropic/{resolved_model}",
+            credential_env=CLAUDE_CODE_OAUTH_TOKEN_ENV,
+        )
     if agent == "claude-code" and credentials.get("CLAUDE_CODE_USE_VERTEX") == "1":
         resolved_model = model.removeprefix("anthropic/")
         return ProviderConfig(
@@ -3851,7 +3928,9 @@ def _model_for_agent(
             selected, source = GATEWAY_AGENT_DEFAULT_MODELS[agent], "openai-compatible agent default"
             if agent == "claude-code":
                 credentials = _independent_anthropic_agent_credentials()
-                if credentials.get("ANTHROPIC_API_KEY", "").strip() and not credentials.get("ANTHROPIC_BASE_URL"):
+                if claude_code_subscription_selected() or (
+                    credentials.get("ANTHROPIC_API_KEY", "").strip() and not credentials.get("ANTHROPIC_BASE_URL")
+                ):
                     selected, source = CHAT_DEFAULT_ANTHROPIC, "native Anthropic agent default"
         elif (
             agent == "opencode"
@@ -3920,6 +3999,9 @@ def _agent_import_path(provider: ProviderConfig, agent: str, env_mode: str) -> s
 
 def _provider_agent_import_path(provider: ProviderConfig, agent: str, env_mode: str) -> str | None:
     """Select only the provider-specific wrappers required for this environment."""
+    if agent == "claude-code" and claude_code_subscription_selected():
+        # The subscription login calls Anthropic directly, never a gateway or bridge.
+        return None
     if agent == "hermes" and provider.provider == "nv_build" and env_mode == "docker":
         return DOCKER_AGENT_IMPORT_PATHS["hermes"]
     if provider.provider == "openai-compatible" and agent == "claude-code":
@@ -6294,7 +6376,25 @@ def _run_harbor_eval_impl(
             target[1].append(label)
 
     for agent in agents:
-        add_probe_target(agent, runtime_plans[agent].provider)
+        agent_provider = runtime_plans[agent].provider
+        if agent_provider.credential_env == CLAUDE_CODE_OAUTH_TOKEN_ENV:
+            # The catalog probe authenticates with an API key; the subscription
+            # login is first used when the agent runs.
+            detail = "Claude subscription login is not checked against the model catalog"
+            probe_degraded.append(f"{agent}: {detail}")
+            model_resolution[agent]["auth"] = "claude_subscription"
+            credential_validation_targets.append(
+                {
+                    "labels": [agent],
+                    "provider": agent_provider.provider,
+                    "model": agent_provider.model,
+                    "auth": "claude_subscription",
+                    "status": "inconclusive",
+                    "detail": detail,
+                }
+            )
+            continue
+        add_probe_target(agent, agent_provider)
 
     if grading_mode != "custom_only":
         if task_source == "native_harbor" and not bool(judge_config["override_applied"]):
@@ -6338,7 +6438,7 @@ def _run_harbor_eval_impl(
     )
     reporter.set_secret_values(_with_json_forms(runtime_secret_values))
 
-    with ThreadPoolExecutor(max_workers=min(len(probe_targets), 4)) as probe_pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(len(probe_targets), 4))) as probe_pool:
         probe_futures = {
             route_key: probe_pool.submit(probe_model, selected_provider)
             for route_key, (selected_provider, _labels) in probe_targets.items()
